@@ -56,6 +56,7 @@ TabGroup@ CreateRootTabGroup() {
     MapInfoTab(root);
     TogetherTab(root);
     LeaderboardTab(root);
+    DailyLeaderboardTab(root);
     AboutTab(root);
     return root;
 }
@@ -214,6 +215,62 @@ void DrawRefreshButton() {
         g_UnbeatenATs.StartRefreshData();
     }
     UI::EndDisabled();
+}
+
+bool HasDailyChallenge() {
+    return g_DailyChallenge !is null && g_DailyChallenge.MapId > 0;
+}
+
+void DrawDailyChallengeActions(UnbeatenATMap@ map) {
+    const bool hasChallenge = HasDailyChallenge();
+    const bool isBeaten = map is null || map.IsBeaten;
+    const bool canPlay = hasChallenge && !isBeaten;
+    string label;
+    if (!hasChallenge) {
+        label = g_DailyChallenge !is null && g_DailyChallenge.Error.Length > 0 ? "Daily challenge unavailable" : "Daily challenge loading...";
+    } else if (isBeaten) {
+        label = "Daily challenge beaten";
+    } else {
+        label = Icons::Play + " Play daily challenge";
+    }
+
+    const string refreshLabel = Icons::Refresh + " Refresh";
+    const float framePadding = UI::GetStyleVarVec2(UI::StyleVar::FramePadding).x;
+    const float challengeControlWidth = UI::MeasureString(label).x + (canPlay ? framePadding * 2 : 0);
+    const float refreshButtonWidth = UI::MeasureString(refreshLabel).x + framePadding * 2;
+    const float actionSpacing = UI::GetStyleVarVec2(UI::StyleVar::ItemSpacing).x;
+    UI::SameLine(UI::GetCursorPos().x + UI::GetContentRegionAvail().x - challengeControlWidth - refreshButtonWidth - actionSpacing);
+
+    if (canPlay) {
+        UI::PushStyleColor(UI::Col::Button, vec4(.2, .7, .1, .5));
+        UI::PushStyleColor(UI::Col::ButtonActive, vec4(.2, .7, .1, .4));
+        UI::PushStyleColor(UI::Col::ButtonHovered, vec4(.2, .7, .1, .8));
+        if (UI::Button(label)) {
+            startnew(CoroutineFunc(PlayDailyChallenge));
+        }
+        UI::PopStyleColor(3);
+
+        string tooltip = map.Track_Name
+            + "\nTMX: " + map.TrackID
+            + "\nTags: " + map.TagNames
+            + "\nAT: " + Time::Format(map.AuthorTime);
+        AddSimpleTooltip(tooltip, 600);
+    } else {
+        UI::TextDisabled(label);
+        if (!hasChallenge && g_DailyChallenge !is null && g_DailyChallenge.Error.Length > 0) {
+            AddSimpleTooltip(g_DailyChallenge.Error, 600);
+        }
+    }
+
+    UI::SameLine();
+    if (UI::Button(refreshLabel)) g_DailyLeaderboard.StartRefreshData();
+}
+
+void PlayDailyChallenge() {
+    int mapId = g_DailyChallenge.MapId;
+    if (mapId <= 0) return;
+    MarkTrackPlayed(mapId);
+    LoadMapNow(MapMonitor::MapUrl(mapId));
 }
 
 void DrawLbRefreshButton() {
@@ -401,15 +458,12 @@ class LeaderboardTab : Tab {
         super(parent, "Leaderboard", "");
     }
 
+    bool get_IsVisible() override property {
+        return S_API_Choice == UnbeatenATsAPI::XertroVs_API;
+    }
+
     void DrawInner() override {
         DrawOldAPIWarning();
-        if (S_API_Choice == UnbeatenATsAPI::XertroVs_API) {
-            UI::TextWrapped("\\$f60NOTE: Leaderboard is not supported on Teggots API");
-        }
-        if (S_API_Choice == UnbeatenATsAPI::Teggots_API) {
-            UI::TextWrapped("\\$f60NOTE: Leaderboard is not supported on Teggots API.\nCurrently, there are no plans to reimplement it, but maybe that will change in the future.");
-            return;
-        }
         if (g_UnbeatenATsLeaderboard is null) {
             startnew(GetUnbeatenLeaderboard);
             UI::Text("Loading Unbeaten ATs Leaderboard...");
@@ -714,6 +768,78 @@ class GridModeTab : Tab {
     }
 }
 
+
+class DailyLeaderboardTab : Tab {
+    DailyLeaderboardTab(TabGroup@ parent) {
+        super(parent, "Daily Leaderboard", "");
+    }
+
+    bool get_IsVisible() override property {
+        return S_API_Choice != UnbeatenATsAPI::XertroVs_API;
+    }
+
+    void DrawInner() override {
+        if (g_DailyLeaderboard is null) {
+            startnew(GetDailyLeaderboard);
+            UI::Text("Loading daily challenge leaderboard...");
+            return;
+        }
+
+        if (!g_DailyLeaderboard.LoadingDone) {
+            UI::Text("Loading daily challenge leaderboard...");
+            return;
+        }
+
+        if (g_DailyLeaderboard.Error.Length > 0) {
+            UI::TextWrapped(g_DailyLeaderboard.Error);
+            if (UI::Button("Retry")) g_DailyLeaderboard.StartRefreshData();
+            return;
+        }
+
+        UI::AlignTextToFramePadding();
+        UI::PushFontSize(UI::GetFontSize() * 1.15);
+        UI::Text("Daily Challenge Leaderboard");
+        UI::PopFontSize();
+        DrawDailyChallengeActions(g_UnbeatenATs.GetMapByTrackID(g_DailyChallenge.MapId));
+        int rank = g_DailyLeaderboard.GetPlayerRank(NadeoServices::GetAccountID());
+        UI::AlignTextToFramePadding();
+
+        UI::Text("Number of Players: " + g_DailyLeaderboard.players.Length);
+        UI::SameLine();
+        UI::TextDisabled("•");
+        UI::SameLine();
+        UI::Text("Your Rank:");
+        UI::SameLine();
+
+        if (rank < 0) {
+          UI::TextDisabled("N/A");
+        } else {
+          UI::Text("#" + rank);
+        }
+
+        UI::PushStyleColor(UI::Col::TableRowBgAlt, vec4(.25, .25, .25, .5));
+        if (UI::BeginChild("daily-challenge-leaderboard-table")) {
+            if (UI::BeginTable("daily-challenge-leaderboard", 6, UI::TableFlags::SizingStretchProp | UI::TableFlags::Resizable | UI::TableFlags::RowBg | UI::TableFlags::ScrollY)) {
+                UI::TableSetupColumn("Rank", UI::TableColumnFlags::WidthFixed, 50);
+                UI::TableSetupColumn("Records", UI::TableColumnFlags::WidthFixed, 60);
+                UI::TableSetupColumn("Player", UI::TableColumnFlags::WidthStretch);
+                UI::TableSetupColumn("Country", UI::TableColumnFlags::WidthFixed, 140);
+                UI::TableSetupColumn("Last Record", UI::TableColumnFlags::WidthFixed, 100);
+                UI::TableSetupColumn("Profile", UI::TableColumnFlags::WidthFixed, 50);
+                UI::TableSetupScrollFreeze(0, 1);
+                UI::TableHeadersRow();
+
+                for (uint i = 0; i < g_DailyLeaderboard.players.Length; i++) {
+                    g_DailyLeaderboard.players[i].DrawRow(int(i) + 1);
+                }
+
+                UI::EndTable();
+            }
+        }
+        UI::EndChild();
+        UI::PopStyleColor();
+    }
+}
 
 class AboutTab : Tab {
     AboutTab(TabGroup@ parent) {
@@ -1028,4 +1154,3 @@ namespace MapNotesDialog {
         }
     }
 }
-
