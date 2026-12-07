@@ -1341,7 +1341,7 @@ class UnbeatenATMap {
     }
 
     string CSVHeader() {
-        return string::Join(raw.keys.GetKeys(), ",") + "\n";
+        return Text::Join(raw.keys.GetKeys(), ",") + "\n";
     }
 
     string CSVRow() {
